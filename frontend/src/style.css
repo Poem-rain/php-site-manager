@@ -224,6 +224,12 @@ tbody tr.selected {
   text-overflow: ellipsis;
 }
 
+.rowAction {
+  padding: 3px 10px;
+  font-size: 12px;
+  border-radius: 5px;
+}
+
 .commandCell {
   max-width: 620px;
   overflow: hidden;
@@ -277,6 +283,7 @@ label span {
 
 .inlineField input {
   min-width: 0;
+  flex: 1;
 }
 
 .hint {
@@ -381,4 +388,36 @@ label span {
   background: #ffffff;
   color: #526174;
   font-size: 12px;
+}
+
+.modalBackdrop {
+  position: fixed;
+  inset: 0;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  background: rgba(15, 23, 42, 0.42);
+  z-index: 1000;
+}
+
+.modalCard {
+  min-width: 320px;
+  max-width: 480px;
+  background: #ffffff;
+  border-radius: 10px;
+  padding: 20px 22px 16px;
+  box-shadow: 0 12px 32px rgba(15, 23, 42, 0.24);
+}
+
+.modalCard p {
+  color: #1f2933;
+  font-size: 14px;
+  line-height: 1.55;
+  margin: 0 0 18px;
+}
+
+.modalActions {
+  display: flex;
+  justify-content: flex-end;
+  gap: 8px;
 }

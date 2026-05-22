@@ -16,6 +16,8 @@ import (
 	"strings"
 	"syscall"
 	"time"
+
+	wailsruntime "github.com/wailsapp/wails/v2/pkg/runtime"
 )
 
 const procScanner = `#!/bin/sh
@@ -25,6 +27,7 @@ shift 2
 
 [ "$#" -gt 0 ] || exit 0
 
+# inode:port:uid for each listening socket in wanted ports
 listeners="$(
   awk -v want=" $* " '
     function hex2dec(hex,    i, c, v, n) {
@@ -42,7 +45,7 @@ listeners="$(
       split($2, local, ":")
       port = hex2dec(local[2])
       if (port > 0 && index(want, " " port " ") > 0) {
-        print $10 ":" port
+        print $10 ":" port ":" $8
       }
     }
   ' /proc/net/tcp /proc/net/tcp6 2>/dev/null || true
@@ -50,36 +53,59 @@ listeners="$(
 
 [ -n "$listeners" ] || exit 0
 
-seen=" "
-killed=" "
-
-for fd in /proc/[0-9]*/fd/*; do
-  target="$(readlink "$fd" 2>/dev/null || true)"
-  case "$target" in
-    socket:\[*\]) ;;
-    *) continue ;;
-  esac
-
-  inode="${target#socket:[}"
-  inode="${inode%]}"
-
-  for listener in $listeners; do
-    listener_inode="${listener%%:*}"
-    [ "$listener_inode" = "$inode" ] || continue
-
-    port="${listener#*:}"
+# Best-effort inode -> "pid pid pid" map. Some fd readlinks fail when the
+# owning process runs as a non-root user without CAP_SYS_PTRACE; those just
+# stay unmapped and the listener still gets reported below.
+inode_pids="$(
+  for fd in /proc/[0-9]*/fd/*; do
+    target="$(readlink "$fd" 2>/dev/null || true)"
+    case "$target" in
+      socket:\[*\]) ;;
+      *) continue ;;
+    esac
+    inode="${target#socket:[}"
+    inode="${inode%]}"
     pid="${fd#/proc/}"
     pid="${pid%%/*}"
+    printf '%s %s\n' "$inode" "$pid"
+  done | sort -u
+)"
 
-    key="$pid:$port"
-    case "$seen" in
+emitted=" "
+killed=" "
+
+for listener in $listeners; do
+  inode="${listener%%:*}"
+  rest="${listener#*:}"
+  port="${rest%%:*}"
+  uid="${rest##*:}"
+
+  pids="$(printf '%s\n' "$inode_pids" | awk -v i="$inode" '$1==i {print $2}')"
+
+  if [ -z "$pids" ]; then
+    key="0:$port"
+    case "$emitted" in
       *" $key "*) continue ;;
     esac
-    seen="$seen$key "
+    emitted="$emitted$key "
+    status="listening"
+    if [ "$action" = "stop" ]; then
+      status="pid-unknown"
+    fi
+    printf '%s\t%s\t%s\t%s\t%s\n' "0" "$port" "$status" "(pid unknown, uid=$uid)" ""
+    continue
+  fi
 
-    cmdline="/proc/$pid/cmdline"
-    cmd="$(tr '\000' ' ' < "$cmdline" 2>/dev/null || true)"
+  for pid in $pids; do
+    key="$pid:$port"
+    case "$emitted" in
+      *" $key "*) continue ;;
+    esac
+    emitted="$emitted$key "
+
+    cmd="$(tr '\000' ' ' < "/proc/$pid/cmdline" 2>/dev/null || true)"
     [ -n "$cmd" ] || cmd="$(cat "/proc/$pid/comm" 2>/dev/null || true)"
+    cwd="$(readlink "/proc/$pid/cwd" 2>/dev/null || true)"
 
     status="listening"
     if [ "$action" = "stop" ]; then
@@ -96,12 +122,12 @@ for fd in /proc/[0-9]*/fd/*; do
       esac
     fi
 
-    printf '%s\t%s\t%s\t%s\n' "$pid" "$port" "$status" "$cmd"
+    printf '%s\t%s\t%s\t%s\t%s\n' "$pid" "$port" "$status" "$cmd" "$cwd"
   done
 done
 `
 
-const defaultMonitorTargets = "host:3000,5173,8080-8090, php83:8000-8010, php74:7000-7010"
+const defaultMonitorTargets = "host:3000,php83:8000-8010, php74:7000-7010"
 
 type App struct {
 	ctx        context.Context
@@ -118,9 +144,11 @@ type Site struct {
 }
 
 type ProcessInfo struct {
-	PID     int    `json:"pid"`
-	Status  string `json:"status"`
-	Command string `json:"command"`
+	PID      int    `json:"pid"`
+	Status   string `json:"status"`
+	Command  string `json:"command"`
+	Cwd      string `json:"cwd"`
+	DirMatch bool   `json:"dirMatch"`
 }
 
 type PortProcess struct {
@@ -129,6 +157,7 @@ type PortProcess struct {
 	PID       int    `json:"pid"`
 	Status    string `json:"status"`
 	Command   string `json:"command"`
+	Cwd       string `json:"cwd"`
 }
 
 type SiteView struct {
@@ -284,7 +313,48 @@ func (a *App) OpenDirectory(path string) error {
 	if path == "" {
 		return errors.New("目录为空")
 	}
-	return exec.Command("open", path).Run()
+	if _, err := os.Stat(path); err != nil {
+		if os.IsNotExist(err) {
+			return fmt.Errorf("目录不存在：%s", path)
+		}
+		return fmt.Errorf("目录不可访问：%s", err.Error())
+	}
+	_, stderr, err := runCommand("/usr/bin/open", path)
+	if err != nil {
+		return fmt.Errorf("打开失败：%s", firstNonEmpty(stderr, err.Error()))
+	}
+	return nil
+}
+
+func (a *App) OpenSite(port int) error {
+	if port < 1 || port > 65535 {
+		return errors.New("端口必须在 1-65535 之间")
+	}
+	wailsruntime.BrowserOpenURL(a.ctx, fmt.Sprintf("http://localhost:%d", port))
+	return nil
+}
+
+func (a *App) PickDirectory(startDir string) (string, error) {
+	startDir = strings.TrimSpace(startDir)
+	if startDir != "" {
+		if info, err := os.Stat(startDir); err != nil || !info.IsDir() {
+			startDir = ""
+		}
+	}
+	if startDir == "" {
+		if home, err := os.UserHomeDir(); err == nil {
+			startDir = home
+		}
+	}
+	selected, err := wailsruntime.OpenDirectoryDialog(a.ctx, wailsruntime.OpenDialogOptions{
+		Title:                "选择项目目录",
+		DefaultDirectory:     startDir,
+		CanCreateDirectories: true,
+	})
+	if err != nil {
+		return "", fmt.Errorf("打开目录选择器失败：%s", err.Error())
+	}
+	return selected, nil
 }
 
 func (a *App) ListPortProcesses(targetSpec string) ([]PortProcess, error) {
@@ -393,9 +463,16 @@ func (a *App) withStatuses(sites []Site) []SiteView {
 	views := make([]SiteView, 0, len(sites))
 	for _, site := range sites {
 		processes, err := a.scanSite(site, "list")
+		running := false
+		for i := range processes {
+			if dirsEqual(processes[i].Cwd, site.Directory) {
+				processes[i].DirMatch = true
+				running = true
+			}
+		}
 		view := SiteView{
 			Site:      site,
-			Running:   len(processes) > 0,
+			Running:   running,
 			Processes: processes,
 		}
 		if err != nil {
@@ -424,11 +501,36 @@ func (a *App) startSite(site Site) error {
 }
 
 func (a *App) stopSite(site Site) ([]ProcessInfo, error) {
-	processes, err := a.scanSite(site, "stop")
+	portProcesses, err := a.scanContainerPorts(site.Container, []int{site.Port}, "list")
 	if err != nil {
-		return nil, err
+		return nil, fmt.Errorf("扫描失败：%s", err.Error())
 	}
-	return processes, nil
+
+	var pids []string
+	results := make([]ProcessInfo, 0, len(portProcesses))
+	for _, p := range portProcesses {
+		match := dirsEqual(p.Cwd, site.Directory)
+		info := ProcessInfo{
+			PID:      p.PID,
+			Status:   p.Status,
+			Command:  p.Command,
+			Cwd:      p.Cwd,
+			DirMatch: match,
+		}
+		if match && p.PID > 0 {
+			pids = append(pids, strconv.Itoa(p.PID))
+			info.Status = "sent-TERM"
+		}
+		results = append(results, info)
+	}
+
+	if len(pids) > 0 {
+		args := append([]string{"exec", "--privileged", site.Container, "kill", "-TERM"}, pids...)
+		if _, stderr, err := runDocker(args...); err != nil {
+			return nil, fmt.Errorf("kill 失败：%s", firstNonEmpty(stderr, err.Error()))
+		}
+	}
+	return results, nil
 }
 
 func (a *App) scanSite(site Site, action string) ([]ProcessInfo, error) {
@@ -439,9 +541,11 @@ func (a *App) scanSite(site Site, action string) ([]ProcessInfo, error) {
 	processes := make([]ProcessInfo, 0, len(portProcesses))
 	for _, process := range portProcesses {
 		processes = append(processes, ProcessInfo{
-			PID:     process.PID,
-			Status:  process.Status,
-			Command: process.Command,
+			PID:      process.PID,
+			Status:   process.Status,
+			Command:  process.Command,
+			Cwd:      process.Cwd,
+			DirMatch: dirsEqual(process.Cwd, site.Directory),
 		})
 	}
 	return processes, nil
@@ -458,7 +562,12 @@ func (a *App) scanPortTargets(targets []monitorTarget, action string) ([]PortPro
 			processes, err = a.scanContainerPorts(target.Name, target.Ports, action)
 		}
 		if err != nil {
-			return nil, err
+			all = append(all, PortProcess{
+				Container: target.Name,
+				Status:    "scan-error",
+				Command:   err.Error(),
+			})
+			continue
 		}
 		all = append(all, processes...)
 	}
@@ -477,6 +586,7 @@ func (a *App) scanPortTargets(targets []monitorTarget, action string) ([]PortPro
 func (a *App) scanContainerPorts(container string, ports []int, action string) ([]PortProcess, error) {
 	args := []string{
 		"exec",
+		"--privileged",
 		"-i",
 		container,
 		"sh",
@@ -781,8 +891,8 @@ func parseProcScanner(text string, container string) []PortProcess {
 		if strings.TrimSpace(line) == "" {
 			continue
 		}
-		parts := strings.SplitN(line, "\t", 4)
-		if len(parts) != 4 {
+		parts := strings.SplitN(line, "\t", 5)
+		if len(parts) < 4 {
 			continue
 		}
 		pid, err := strconv.Atoi(parts[0])
@@ -793,15 +903,37 @@ func parseProcScanner(text string, container string) []PortProcess {
 		if err != nil {
 			continue
 		}
+		cwd := ""
+		if len(parts) == 5 {
+			cwd = strings.TrimSpace(parts[4])
+		}
 		processes = append(processes, PortProcess{
 			Container: container,
 			Port:      port,
 			PID:       pid,
 			Status:    parts[2],
 			Command:   strings.TrimSpace(parts[3]),
+			Cwd:       cwd,
 		})
 	}
 	return processes
+}
+
+func normalizeDir(p string) string {
+	p = strings.TrimSpace(p)
+	if p == "" {
+		return ""
+	}
+	for len(p) > 1 && strings.HasSuffix(p, "/") {
+		p = p[:len(p)-1]
+	}
+	return p
+}
+
+func dirsEqual(a, b string) bool {
+	a = normalizeDir(a)
+	b = normalizeDir(b)
+	return a != "" && a == b
 }
 
 func parseProcesses(text string) []ProcessInfo {

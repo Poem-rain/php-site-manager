@@ -7,6 +7,8 @@ import {
   ListSites,
   ListPortProcesses,
   OpenDirectory,
+  OpenSite,
+  PickDirectory,
   RestartSite,
   SaveSite,
   StartSite,
@@ -20,7 +22,7 @@ const emptyForm = {
   name: '',
   container: 'php83',
   port: 8000,
-  directory: '/Users/huang/project/php/gva/server',
+  directory: '',
   command: 'php artisan serve --host=0.0.0.0 --port={{port}}',
 };
 
@@ -64,6 +66,7 @@ document.querySelector('#app').innerHTML = `
                 <th>端口</th>
                 <th>进程</th>
                 <th>目录</th>
+                <th>操作</th>
               </tr>
             </thead>
             <tbody id="siteRows"></tbody>
@@ -99,8 +102,9 @@ document.querySelector('#app').innerHTML = `
           <label>
             <span>项目目录</span>
             <div class="inlineField">
-              <input id="directory" autocomplete="off" />
-              <button id="openDirBtn" type="button" title="在 Finder 中打开目录">打开</button>
+              <input id="directory" autocomplete="off" placeholder="点击「选择」浏览，或手动粘贴绝对路径" />
+              <button id="pickDirBtn" type="button" title="选择本机目录">选择</button>
+              <button id="openDirBtn" type="button" title="在 Finder 中打开当前目录">打开</button>
             </div>
           </label>
 
@@ -184,6 +188,16 @@ document.querySelector('#app').innerHTML = `
     </section>
 
     <footer class="logbar" id="logbar">准备就绪</footer>
+
+    <div id="modalBackdrop" class="modalBackdrop hidden">
+      <div class="modalCard" role="dialog" aria-modal="true">
+        <p id="modalMessage"></p>
+        <div class="modalActions">
+          <button id="modalCancelBtn" type="button">取消</button>
+          <button id="modalConfirmBtn" type="button" class="danger">确认</button>
+        </div>
+      </div>
+    </div>
   </main>
 `;
 
@@ -212,7 +226,12 @@ const els = {
   restartBtn: document.querySelector('#restartBtn'),
   deleteBtn: document.querySelector('#deleteBtn'),
   openDirBtn: document.querySelector('#openDirBtn'),
+  pickDirBtn: document.querySelector('#pickDirBtn'),
   deleteStopFirst: document.querySelector('#deleteStopFirst'),
+  modalBackdrop: document.querySelector('#modalBackdrop'),
+  modalMessage: document.querySelector('#modalMessage'),
+  modalConfirmBtn: document.querySelector('#modalConfirmBtn'),
+  modalCancelBtn: document.querySelector('#modalCancelBtn'),
   processCount: document.querySelector('#processCount'),
   processList: document.querySelector('#processList'),
   monitorTargets: document.querySelector('#monitorTargets'),
@@ -229,10 +248,46 @@ const els = {
 function setBusy(nextBusy, text = '') {
   busy = nextBusy;
   document.querySelectorAll('button, input, textarea').forEach((el) => {
-    if (el.id !== 'deleteStopFirst') el.disabled = nextBusy;
+    if (el.id === 'deleteStopFirst') return;
+    if (el.id === 'modalConfirmBtn' || el.id === 'modalCancelBtn') return;
+    el.disabled = nextBusy;
   });
   els.statusText.textContent = text || (nextBusy ? '处理中...' : '就绪');
   els.monitorStatusText.textContent = text || (nextBusy ? '处理中...' : '就绪');
+}
+
+function uiConfirm(message, { confirmText = '确认', cancelText = '取消', danger = true } = {}) {
+  return new Promise((resolve) => {
+    els.modalMessage.textContent = message;
+    els.modalConfirmBtn.textContent = confirmText;
+    els.modalCancelBtn.textContent = cancelText;
+    els.modalConfirmBtn.classList.toggle('danger', danger);
+    els.modalBackdrop.classList.remove('hidden');
+    els.modalConfirmBtn.focus();
+
+    const cleanup = (result) => {
+      els.modalBackdrop.classList.add('hidden');
+      els.modalConfirmBtn.removeEventListener('click', onConfirm);
+      els.modalCancelBtn.removeEventListener('click', onCancel);
+      els.modalBackdrop.removeEventListener('click', onBackdrop);
+      document.removeEventListener('keydown', onKey);
+      resolve(result);
+    };
+    const onConfirm = () => cleanup(true);
+    const onCancel = () => cleanup(false);
+    const onBackdrop = (event) => {
+      if (event.target === els.modalBackdrop) cleanup(false);
+    };
+    const onKey = (event) => {
+      if (event.key === 'Escape') cleanup(false);
+      else if (event.key === 'Enter') cleanup(true);
+    };
+
+    els.modalConfirmBtn.addEventListener('click', onConfirm);
+    els.modalCancelBtn.addEventListener('click', onCancel);
+    els.modalBackdrop.addEventListener('click', onBackdrop);
+    document.addEventListener('keydown', onKey);
+  });
 }
 
 function log(message) {
@@ -293,10 +348,21 @@ function renderSites(nextSites) {
       <td>${site.port}</td>
       <td>${site.processes?.length || 0}</td>
       <td class="pathCell">${escapeHtml(site.directory)}</td>
+      <td><button type="button" class="rowAction" data-port="${site.port}" title="在浏览器打开 http://localhost:${site.port}">访问</button></td>
     `;
     tr.addEventListener('click', () => {
       fillForm(site);
       renderSites(sites);
+    });
+    const visitBtn = tr.querySelector('.rowAction');
+    visitBtn.addEventListener('click', async (event) => {
+      event.stopPropagation();
+      try {
+        await OpenSite(site.port);
+        log(`已请求打开 http://localhost:${site.port}`);
+      } catch (err) {
+        log(`打开站点失败：${err}`);
+      }
     });
     els.rows.appendChild(tr);
   }
@@ -323,18 +389,30 @@ function switchView(view) {
   els.newBtn.classList.toggle('hidden', view !== 'sites');
   if (view === 'monitor') {
     scanPorts();
+  } else if (view === 'sites') {
+    refresh();
   }
 }
 
 function renderProcesses(site) {
   const processes = site?.processes || [];
-  els.processCount.textContent = `${processes.length} 个`;
+  const ownCount = processes.filter((p) => p.dirMatch).length;
+  const foreignCount = processes.length - ownCount;
+  let summary = `${processes.length} 个`;
+  if (foreignCount > 0) summary += `（${foreignCount} 个非本站点）`;
+  els.processCount.textContent = summary;
   if (!processes.length) {
     els.processList.textContent = site?.lastError || '暂无';
     return;
   }
   els.processList.textContent = processes
-    .map((item) => `PID ${item.pid}  ${item.status}\n${item.command}`)
+    .map((item) => {
+      const tag = item.dirMatch ? '★ 本站点' : '⚠ 端口被其他目录占用';
+      const cwdLine = item.cwd ? `cwd: ${item.cwd}` : '';
+      return [`PID ${item.pid}  ${item.status}  ${tag}`, item.command, cwdLine]
+        .filter(Boolean)
+        .join('\n');
+    })
     .join('\n\n');
 }
 
@@ -390,9 +468,10 @@ function renderMonitorProcesses(nextProcesses) {
       `端口: ${selected.port}`,
       `PID: ${selected.pid}`,
       `状态: ${selected.status}`,
+      selected.cwd ? `cwd:  ${selected.cwd}` : '',
       '',
       selected.command,
-    ].join('\n');
+    ].filter((line) => line !== null && line !== undefined).join('\n');
   } else if (monitorProcesses.length) {
     selectedMonitorKey = processKey(monitorProcesses[0]);
     renderMonitorProcesses(monitorProcesses);
@@ -440,7 +519,7 @@ async function stopSelectedPort() {
 
 async function stopAllPorts() {
   if (busy || monitorProcesses.length === 0) return;
-  if (!confirm('关闭当前监控目标内的全部匹配进程？')) return;
+  if (!(await uiConfirm('关闭当前监控目标内的全部匹配进程？', { confirmText: '全部关闭' }))) return;
   setBusy(true, '关闭中...');
   try {
     await StopPortProcesses(els.monitorTargets.value);
@@ -493,7 +572,7 @@ async function deleteSelected() {
   if (busy || !selectedId) return;
   const site = sites.find((item) => item.id === selectedId);
   if (!site) return;
-  if (!confirm(`删除配置「${site.name}」？项目目录不会被删除。`)) return;
+  if (!(await uiConfirm(`删除配置「${site.name}」？项目目录不会被删除。`, { confirmText: '删除' }))) return;
 
   setBusy(true, '删除中...');
   try {
@@ -537,6 +616,18 @@ els.openDirBtn.addEventListener('click', async () => {
   }
 });
 
+els.pickDirBtn.addEventListener('click', async () => {
+  try {
+    const picked = await PickDirectory(els.directory.value);
+    if (picked) {
+      els.directory.value = picked;
+      log(`已选择目录：${picked}`);
+    }
+  } catch (err) {
+    log(`选择目录失败：${err}`);
+  }
+});
+
 ConfigPath()
   .then((path) => {
     els.configPath.textContent = `配置文件：${path}`;
@@ -555,4 +646,3 @@ DefaultMonitorTargets()
 
 fillForm(null);
 switchView('sites');
-refresh();

@@ -14,6 +14,10 @@ export function ListSites():Promise<Array<main.SiteView>>;
 
 export function OpenDirectory(arg1:string):Promise<void>;
 
+export function OpenSite(arg1:number):Promise<void>;
+
+export function PickDirectory(arg1:string):Promise<string>;
+
 export function RestartSite(arg1:string):Promise<Array<main.SiteView>>;
 
 export function SaveSite(arg1:main.Site):Promise<Array<main.SiteView>>;

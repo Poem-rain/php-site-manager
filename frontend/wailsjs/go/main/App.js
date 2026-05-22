@@ -26,6 +26,14 @@ export function OpenDirectory(arg1) {
   return window['go']['main']['App']['OpenDirectory'](arg1);
 }
 
+export function OpenSite(arg1) {
+  return window['go']['main']['App']['OpenSite'](arg1);
+}
+
+export function PickDirectory(arg1) {
+  return window['go']['main']['App']['PickDirectory'](arg1);
+}
+
 export function RestartSite(arg1) {
   return window['go']['main']['App']['RestartSite'](arg1);
 }

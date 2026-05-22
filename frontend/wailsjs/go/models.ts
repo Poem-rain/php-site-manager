@@ -6,6 +6,7 @@ export namespace main {
 	    pid: number;
 	    status: string;
 	    command: string;
+	    cwd: string;
 	
 	    static createFrom(source: any = {}) {
 	        return new PortProcess(source);
@@ -18,12 +19,15 @@ export namespace main {
 	        this.pid = source["pid"];
 	        this.status = source["status"];
 	        this.command = source["command"];
+	        this.cwd = source["cwd"];
 	    }
 	}
 	export class ProcessInfo {
 	    pid: number;
 	    status: string;
 	    command: string;
+	    cwd: string;
+	    dirMatch: boolean;
 	
 	    static createFrom(source: any = {}) {
 	        return new ProcessInfo(source);
@@ -34,6 +38,8 @@ export namespace main {
 	        this.pid = source["pid"];
 	        this.status = source["status"];
 	        this.command = source["command"];
+	        this.cwd = source["cwd"];
+	        this.dirMatch = source["dirMatch"];
 	    }
 	}
 	export class Site {
