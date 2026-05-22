@@ -1,0 +1,384 @@
+:root {
+  color: #1f2933;
+  background: #f5f7fa;
+  font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
+  font-size: 14px;
+}
+
+* {
+  box-sizing: border-box;
+}
+
+body {
+  margin: 0;
+  background: #f5f7fa;
+}
+
+button,
+input,
+textarea {
+  font: inherit;
+}
+
+button {
+  border: 1px solid #c7ced8;
+  background: #ffffff;
+  color: #1f2933;
+  border-radius: 6px;
+  padding: 7px 12px;
+  cursor: pointer;
+}
+
+button:hover:not(:disabled) {
+  border-color: #6d7f99;
+  background: #f7f9fc;
+}
+
+button:disabled {
+  cursor: not-allowed;
+  opacity: 0.55;
+}
+
+button.danger {
+  color: #a11d2a;
+  border-color: #e6b4bb;
+}
+
+input,
+textarea {
+  width: 100%;
+  border: 1px solid #cfd6df;
+  border-radius: 6px;
+  background: #ffffff;
+  color: #1f2933;
+  padding: 8px 10px;
+  outline: none;
+}
+
+input:focus,
+textarea:focus {
+  border-color: #3b74c5;
+  box-shadow: 0 0 0 2px rgba(59, 116, 197, 0.14);
+}
+
+textarea {
+  resize: vertical;
+  line-height: 1.45;
+}
+
+code,
+pre {
+  font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+}
+
+.shell {
+  height: 100vh;
+  display: flex;
+  flex-direction: column;
+  min-width: 980px;
+}
+
+.topbar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 20px;
+  padding: 16px 18px 12px;
+  border-bottom: 1px solid #dde3eb;
+  background: #ffffff;
+}
+
+h1 {
+  margin: 0 0 4px;
+  font-size: 19px;
+  font-weight: 650;
+  letter-spacing: 0;
+}
+
+p {
+  margin: 0;
+  color: #64748b;
+  font-size: 12px;
+}
+
+.actions,
+.formActions,
+.inlineField,
+.tabs,
+.monitorActions {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.tabs {
+  padding: 4px;
+  border: 1px solid #dde3eb;
+  border-radius: 8px;
+  background: #f5f7fa;
+}
+
+.tabs button {
+  border: 0;
+  background: transparent;
+  padding: 6px 12px;
+}
+
+.tabs button.active {
+  background: #ffffff;
+  box-shadow: 0 1px 4px rgba(15, 23, 42, 0.12);
+}
+
+.hidden {
+  display: none !important;
+}
+
+.workspace {
+  flex: 1;
+  display: grid;
+  grid-template-columns: minmax(560px, 1fr) 420px;
+  min-height: 0;
+}
+
+.listPane,
+.detailPane {
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+}
+
+.listPane {
+  border-right: 1px solid #dde3eb;
+}
+
+.detailPane {
+  background: #fbfcfe;
+}
+
+.sectionTitle {
+  height: 48px;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 0 16px;
+  border-bottom: 1px solid #dde3eb;
+}
+
+.sectionTitle span {
+  color: #64748b;
+  font-size: 12px;
+}
+
+.sectionTitle.small {
+  height: 38px;
+  padding: 0;
+  border: 0;
+}
+
+.tableWrap {
+  flex: 1;
+  min-height: 0;
+  overflow: auto;
+  background: #ffffff;
+}
+
+table {
+  width: 100%;
+  border-collapse: collapse;
+}
+
+th,
+td {
+  padding: 10px 12px;
+  border-bottom: 1px solid #edf1f5;
+  text-align: left;
+  white-space: nowrap;
+}
+
+th {
+  position: sticky;
+  top: 0;
+  z-index: 1;
+  background: #f8fafc;
+  color: #4b5563;
+  font-size: 12px;
+  font-weight: 650;
+}
+
+tbody tr {
+  cursor: default;
+}
+
+tbody tr:hover {
+  background: #f4f8ff;
+}
+
+tbody tr.selected {
+  background: #e8f1ff;
+}
+
+.pathCell {
+  max-width: 340px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.commandCell {
+  max-width: 620px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.status {
+  display: inline-flex;
+  align-items: center;
+  min-width: 62px;
+  justify-content: center;
+  border-radius: 999px;
+  padding: 3px 8px;
+  font-size: 12px;
+}
+
+.status.running {
+  color: #116149;
+  background: #dff6ed;
+}
+
+.status.stopped {
+  color: #6b7280;
+  background: #edf0f4;
+}
+
+form {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  padding: 16px;
+}
+
+label {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+label span {
+  color: #526174;
+  font-size: 12px;
+  font-weight: 600;
+}
+
+.fieldGrid {
+  display: grid;
+  grid-template-columns: 1fr 108px;
+  gap: 10px;
+}
+
+.inlineField input {
+  min-width: 0;
+}
+
+.hint {
+  color: #64748b;
+  font-size: 12px;
+}
+
+.formActions {
+  flex-wrap: wrap;
+  padding-top: 4px;
+}
+
+.checkRow {
+  flex-direction: row;
+  align-items: center;
+  gap: 8px;
+  color: #526174;
+  font-size: 12px;
+}
+
+.checkRow input {
+  width: auto;
+}
+
+.processPane {
+  min-height: 0;
+  flex: 1;
+  padding: 0 16px 16px;
+  display: flex;
+  flex-direction: column;
+}
+
+#processList {
+  flex: 1;
+  min-height: 96px;
+  overflow: auto;
+  margin: 0;
+  padding: 10px;
+  border: 1px solid #dde3eb;
+  border-radius: 6px;
+  background: #ffffff;
+  color: #334155;
+  line-height: 1.45;
+  white-space: pre-wrap;
+}
+
+.monitorView {
+  flex: 1;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+}
+
+.monitorToolbar {
+  display: grid;
+  grid-template-columns: minmax(420px, 1fr) minmax(260px, auto) auto;
+  align-items: end;
+  gap: 12px;
+  padding: 14px 16px;
+  border-bottom: 1px solid #dde3eb;
+  background: #fbfcfe;
+}
+
+.monitorToolbar label {
+  gap: 5px;
+}
+
+.monitorHint {
+  color: #64748b;
+  font-size: 12px;
+  padding-bottom: 9px;
+  white-space: nowrap;
+}
+
+.monitorBody {
+  flex: 1;
+  min-height: 0;
+  display: grid;
+  grid-template-columns: minmax(620px, 1fr) 380px;
+}
+
+#monitorDetail {
+  flex: 1;
+  min-height: 0;
+  overflow: auto;
+  margin: 16px;
+  padding: 12px;
+  border: 1px solid #dde3eb;
+  border-radius: 6px;
+  background: #ffffff;
+  color: #334155;
+  line-height: 1.45;
+  white-space: pre-wrap;
+}
+
+.logbar {
+  height: 34px;
+  display: flex;
+  align-items: center;
+  padding: 0 16px;
+  border-top: 1px solid #dde3eb;
+  background: #ffffff;
+  color: #526174;
+  font-size: 12px;
+}
