@@ -1,5 +1,25 @@
 export namespace main {
 	
+	export class ActionEntry {
+	    time: string;
+	    site: string;
+	    action: string;
+	    status: string;
+	    detail: string;
+	
+	    static createFrom(source: any = {}) {
+	        return new ActionEntry(source);
+	    }
+	
+	    constructor(source: any = {}) {
+	        if ('string' === typeof source) source = JSON.parse(source);
+	        this.time = source["time"];
+	        this.site = source["site"];
+	        this.action = source["action"];
+	        this.status = source["status"];
+	        this.detail = source["detail"];
+	    }
+	}
 	export class PortProcess {
 	    container: string;
 	    port: number;

@@ -1,9 +1,12 @@
 import './style.css';
 
 import {
+  ClearActions,
+  ClearSiteLog,
   ConfigPath,
   DefaultMonitorTargets,
   DeleteSite,
+  ListActions,
   ListSites,
   ListPortProcesses,
   OpenDirectory,
@@ -15,6 +18,7 @@ import {
   StopSite,
   StopPortProcess,
   StopPortProcesses,
+  TailSiteLog,
 } from '../wailsjs/go/main/App';
 
 const emptyForm = {
@@ -122,6 +126,7 @@ document.querySelector('#app').innerHTML = `
             <button id="startBtn" type="button">启动</button>
             <button id="stopBtn" type="button">关闭</button>
             <button id="restartBtn" type="button">重启</button>
+            <button id="logsBtn" type="button">日志</button>
             <button id="deleteBtn" type="button" class="danger">删除</button>
           </div>
 
@@ -198,6 +203,31 @@ document.querySelector('#app').innerHTML = `
         </div>
       </div>
     </div>
+
+    <div id="logsBackdrop" class="modalBackdrop hidden">
+      <div class="logCard" role="dialog" aria-modal="true">
+        <header class="logHeader">
+          <div>
+            <strong id="logsTitle">站点日志</strong>
+            <span id="logsSubtitle" class="logsSubtitle"></span>
+          </div>
+          <div class="logTabs">
+            <button id="logsRuntimeTab" type="button" class="active">运行日志</button>
+            <button id="logsActionsTab" type="button">操作历史</button>
+          </div>
+          <div class="logHeaderActions">
+            <label class="checkRow">
+              <input id="logsAutoRefresh" type="checkbox" checked />
+              <span>2秒自动刷新</span>
+            </label>
+            <button id="logsRefreshBtn" type="button">刷新</button>
+            <button id="logsClearBtn" type="button" class="danger">清空</button>
+            <button id="logsCloseBtn" type="button">关闭</button>
+          </div>
+        </header>
+        <pre id="logsContent">加载中...</pre>
+      </div>
+    </div>
   </main>
 `;
 
@@ -232,6 +262,17 @@ const els = {
   modalMessage: document.querySelector('#modalMessage'),
   modalConfirmBtn: document.querySelector('#modalConfirmBtn'),
   modalCancelBtn: document.querySelector('#modalCancelBtn'),
+  logsBtn: document.querySelector('#logsBtn'),
+  logsBackdrop: document.querySelector('#logsBackdrop'),
+  logsTitle: document.querySelector('#logsTitle'),
+  logsSubtitle: document.querySelector('#logsSubtitle'),
+  logsRuntimeTab: document.querySelector('#logsRuntimeTab'),
+  logsActionsTab: document.querySelector('#logsActionsTab'),
+  logsAutoRefresh: document.querySelector('#logsAutoRefresh'),
+  logsRefreshBtn: document.querySelector('#logsRefreshBtn'),
+  logsClearBtn: document.querySelector('#logsClearBtn'),
+  logsCloseBtn: document.querySelector('#logsCloseBtn'),
+  logsContent: document.querySelector('#logsContent'),
   processCount: document.querySelector('#processCount'),
   processList: document.querySelector('#processList'),
   monitorTargets: document.querySelector('#monitorTargets'),
@@ -249,7 +290,9 @@ function setBusy(nextBusy, text = '') {
   busy = nextBusy;
   document.querySelectorAll('button, input, textarea').forEach((el) => {
     if (el.id === 'deleteStopFirst') return;
+    if (el.id === 'logsAutoRefresh') return;
     if (el.id === 'modalConfirmBtn' || el.id === 'modalCancelBtn') return;
+    if (el.closest('#logsBackdrop')) return;
     el.disabled = nextBusy;
   });
   els.statusText.textContent = text || (nextBusy ? '处理中...' : '就绪');
@@ -290,6 +333,102 @@ function uiConfirm(message, { confirmText = '确认', cancelText = '取消', dan
   });
 }
 
+let logsState = {
+  open: false,
+  siteId: '',
+  tab: 'runtime',
+  timer: 0,
+  loading: false,
+};
+
+function openLogs(site) {
+  if (!site) return;
+  logsState.open = true;
+  logsState.siteId = site.id;
+  logsState.tab = 'runtime';
+  els.logsTitle.textContent = `${site.name} · ${site.container}:${site.port}`;
+  els.logsSubtitle.textContent = `日志文件：/tmp/php-site-manager-${site.port}.log`;
+  setLogsTab('runtime');
+  els.logsBackdrop.classList.remove('hidden');
+  loadLogs();
+  startLogsAutoRefresh();
+}
+
+function closeLogs() {
+  logsState.open = false;
+  els.logsBackdrop.classList.add('hidden');
+  stopLogsAutoRefresh();
+}
+
+function setLogsTab(tab) {
+  logsState.tab = tab;
+  els.logsRuntimeTab.classList.toggle('active', tab === 'runtime');
+  els.logsActionsTab.classList.toggle('active', tab === 'actions');
+  els.logsClearBtn.textContent = tab === 'runtime' ? '清空日志' : '清空历史';
+  els.logsContent.textContent = '加载中...';
+  loadLogs();
+}
+
+function startLogsAutoRefresh() {
+  stopLogsAutoRefresh();
+  if (!els.logsAutoRefresh.checked) return;
+  logsState.timer = window.setInterval(() => {
+    if (logsState.open && !logsState.loading) loadLogs(true);
+  }, 2000);
+}
+
+function stopLogsAutoRefresh() {
+  if (logsState.timer) {
+    window.clearInterval(logsState.timer);
+    logsState.timer = 0;
+  }
+}
+
+async function loadLogs(silent = false) {
+  if (!logsState.open) return;
+  logsState.loading = true;
+  const pre = els.logsContent;
+  const prevScroll = pre.scrollTop;
+  const atBottom = pre.scrollTop + pre.clientHeight >= pre.scrollHeight - 4;
+  try {
+    if (logsState.tab === 'runtime') {
+      const text = await TailSiteLog(logsState.siteId, 500);
+      pre.textContent = text || '(暂无内容)';
+    } else {
+      const entries = await ListActions(200);
+      if (!entries.length) {
+        pre.textContent = '(暂无操作记录)';
+      } else {
+        pre.textContent = entries
+          .map((e) => `[${e.time}] ${e.action.padEnd(7)} ${e.status.padEnd(5)} ${e.site}${e.detail ? '  -- ' + e.detail : ''}`)
+          .join('\n');
+      }
+    }
+    if (atBottom) pre.scrollTop = pre.scrollHeight;
+    else if (silent) pre.scrollTop = prevScroll;
+  } catch (err) {
+    pre.textContent = `加载失败：${err}`;
+  } finally {
+    logsState.loading = false;
+  }
+}
+
+async function clearCurrentLog() {
+  if (!logsState.open) return;
+  const label = logsState.tab === 'runtime' ? '运行日志' : '操作历史';
+  if (!(await uiConfirm(`确认清空当前${label}？`, { confirmText: '清空' }))) return;
+  try {
+    if (logsState.tab === 'runtime') {
+      await ClearSiteLog(logsState.siteId);
+    } else {
+      await ClearActions();
+    }
+    loadLogs();
+  } catch (err) {
+    els.logsContent.textContent = `清空失败：${err}`;
+  }
+}
+
 function log(message) {
   els.logbar.textContent = `[${new Date().toLocaleTimeString()}] ${message}`;
 }
@@ -325,6 +464,7 @@ function updateActionState() {
   els.stopBtn.disabled = busy || !hasSelected;
   els.restartBtn.disabled = busy || !hasSelected;
   els.deleteBtn.disabled = busy || !hasSelected;
+  els.logsBtn.disabled = busy || !hasSelected;
 }
 
 function updateMonitorActionState() {
@@ -605,6 +745,22 @@ els.startBtn.addEventListener('click', () => runAction('启动', StartSite));
 els.stopBtn.addEventListener('click', () => runAction('关闭', StopSite));
 els.restartBtn.addEventListener('click', () => runAction('重启', RestartSite));
 els.deleteBtn.addEventListener('click', deleteSelected);
+els.logsBtn.addEventListener('click', () => {
+  const site = sites.find((s) => s.id === selectedId);
+  if (site) openLogs(site);
+});
+els.logsCloseBtn.addEventListener('click', closeLogs);
+els.logsBackdrop.addEventListener('click', (event) => {
+  if (event.target === els.logsBackdrop) closeLogs();
+});
+els.logsRuntimeTab.addEventListener('click', () => setLogsTab('runtime'));
+els.logsActionsTab.addEventListener('click', () => setLogsTab('actions'));
+els.logsRefreshBtn.addEventListener('click', () => loadLogs());
+els.logsClearBtn.addEventListener('click', clearCurrentLog);
+els.logsAutoRefresh.addEventListener('change', () => {
+  if (els.logsAutoRefresh.checked) startLogsAutoRefresh();
+  else stopLogsAutoRefresh();
+});
 els.monitorRefreshBtn.addEventListener('click', scanPorts);
 els.monitorStopSelectedBtn.addEventListener('click', stopSelectedPort);
 els.monitorStopAllBtn.addEventListener('click', stopAllPorts);

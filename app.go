@@ -14,6 +14,7 @@ import (
 	"sort"
 	"strconv"
 	"strings"
+	"sync"
 	"syscall"
 	"time"
 
@@ -132,7 +133,18 @@ const defaultMonitorTargets = "host:3000,php83:8000-8010, php74:7000-7010"
 type App struct {
 	ctx        context.Context
 	configPath string
+	actionsMu  sync.Mutex
 }
+
+type ActionEntry struct {
+	Time   string `json:"time"`
+	Site   string `json:"site"`
+	Action string `json:"action"`
+	Status string `json:"status"`
+	Detail string `json:"detail"`
+}
+
+const actionsMaxEntries = 500
 
 type Site struct {
 	ID        string `json:"id"`
@@ -250,9 +262,12 @@ func (a *App) DeleteSite(id string, stopFirst bool) ([]SiteView, error) {
 		return nil, err
 	}
 
+	var deleted *Site
 	next := make([]Site, 0, len(sites))
 	for _, site := range sites {
 		if site.ID == id {
+			s := site
+			deleted = &s
 			if stopFirst {
 				_, _ = a.stopSite(site)
 			}
@@ -262,7 +277,17 @@ func (a *App) DeleteSite(id string, stopFirst bool) ([]SiteView, error) {
 	}
 
 	if err := a.saveSites(next); err != nil {
+		if deleted != nil {
+			a.recordAction(*deleted, "delete", "error", err.Error())
+		}
 		return nil, err
+	}
+	if deleted != nil {
+		detail := ""
+		if stopFirst {
+			detail = "stop-first"
+		}
+		a.recordAction(*deleted, "delete", "ok", detail)
 	}
 	return a.withStatuses(next), nil
 }
@@ -273,8 +298,10 @@ func (a *App) StartSite(id string) ([]SiteView, error) {
 		return nil, err
 	}
 	if err := a.startSite(site); err != nil {
+		a.recordAction(site, "start", "error", err.Error())
 		return nil, err
 	}
+	a.recordAction(site, "start", "ok", "")
 	time.Sleep(500 * time.Millisecond)
 	return a.withStatuses(sites), nil
 }
@@ -284,10 +311,12 @@ func (a *App) StopSite(id string) ([]SiteView, error) {
 	if err != nil {
 		return nil, err
 	}
-	_, err = a.stopSite(site)
+	stopped, err := a.stopSite(site)
 	if err != nil {
+		a.recordAction(site, "stop", "error", err.Error())
 		return nil, err
 	}
+	a.recordAction(site, "stop", "ok", stoppedDetail(stopped))
 	time.Sleep(500 * time.Millisecond)
 	return a.withStatuses(sites), nil
 }
@@ -297,15 +326,32 @@ func (a *App) RestartSite(id string) ([]SiteView, error) {
 	if err != nil {
 		return nil, err
 	}
-	if _, err := a.stopSite(site); err != nil {
+	stopped, err := a.stopSite(site)
+	if err != nil {
+		a.recordAction(site, "restart", "error", "stop: "+err.Error())
 		return nil, err
 	}
 	time.Sleep(700 * time.Millisecond)
 	if err := a.startSite(site); err != nil {
+		a.recordAction(site, "restart", "error", "start: "+err.Error())
 		return nil, err
 	}
+	a.recordAction(site, "restart", "ok", stoppedDetail(stopped))
 	time.Sleep(500 * time.Millisecond)
 	return a.withStatuses(sites), nil
+}
+
+func stoppedDetail(processes []ProcessInfo) string {
+	var pids []string
+	for _, p := range processes {
+		if p.DirMatch && p.PID > 0 {
+			pids = append(pids, strconv.Itoa(p.PID))
+		}
+	}
+	if len(pids) == 0 {
+		return "no matching process"
+	}
+	return "killed PID " + strings.Join(pids, ",")
 }
 
 func (a *App) OpenDirectory(path string) error {
@@ -485,6 +531,9 @@ func (a *App) withStatuses(sites []Site) []SiteView {
 
 func (a *App) startSite(site Site) error {
 	command := renderCommand(site.Command, site)
+	logPath := siteLogPath(site.Port)
+	wrapped := fmt.Sprintf("printf '\\n===== start %s =====\\n' \"$(date '+%%F %%T')\" >> %s 2>&1; exec %s >> %s 2>&1",
+		shellEscape(site.Name), shellEscape(logPath), command, shellEscape(logPath))
 	_, stderr, err := runDocker(
 		"exec",
 		"-d",
@@ -492,12 +541,20 @@ func (a *App) startSite(site Site) error {
 		site.Container,
 		"sh",
 		"-lc",
-		command,
+		wrapped,
 	)
 	if err != nil {
 		return fmt.Errorf("启动失败：%s", firstNonEmpty(stderr, err.Error()))
 	}
 	return nil
+}
+
+func siteLogPath(port int) string {
+	return fmt.Sprintf("/tmp/php-site-manager-%d.log", port)
+}
+
+func shellEscape(s string) string {
+	return "'" + strings.ReplaceAll(s, "'", "'\\''") + "'"
 }
 
 func (a *App) stopSite(site Site) ([]ProcessInfo, error) {
@@ -525,8 +582,8 @@ func (a *App) stopSite(site Site) ([]ProcessInfo, error) {
 	}
 
 	if len(pids) > 0 {
-		args := append([]string{"exec", "--privileged", site.Container, "kill", "-TERM"}, pids...)
-		if _, stderr, err := runDocker(args...); err != nil {
+		killCmd := "kill -TERM " + strings.Join(pids, " ")
+		if _, stderr, err := runDocker("exec", "--privileged", site.Container, "sh", "-c", killCmd); err != nil {
 			return nil, fmt.Errorf("kill 失败：%s", firstNonEmpty(stderr, err.Error()))
 		}
 	}
@@ -1004,6 +1061,126 @@ func dockerBin() string {
 		}
 	}
 	return "docker"
+}
+
+func (a *App) actionsLogPath() string {
+	if a.configPath == "" {
+		a.configPath = defaultConfigPath()
+	}
+	return filepath.Join(filepath.Dir(a.configPath), "actions.log")
+}
+
+func (a *App) recordAction(site Site, action, status, detail string) {
+	entry := ActionEntry{
+		Time:   time.Now().Format(time.RFC3339),
+		Site:   fmt.Sprintf("%s (%s:%d)", site.Name, site.Container, site.Port),
+		Action: action,
+		Status: status,
+		Detail: detail,
+	}
+	data, err := json.Marshal(entry)
+	if err != nil {
+		return
+	}
+
+	a.actionsMu.Lock()
+	defer a.actionsMu.Unlock()
+
+	path := a.actionsLogPath()
+	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
+		return
+	}
+	f, err := os.OpenFile(path, os.O_CREATE|os.O_APPEND|os.O_WRONLY, 0o644)
+	if err != nil {
+		return
+	}
+	defer f.Close()
+	_, _ = f.Write(append(data, '\n'))
+}
+
+func (a *App) ListActions(limit int) ([]ActionEntry, error) {
+	if limit <= 0 {
+		limit = 200
+	}
+	a.actionsMu.Lock()
+	defer a.actionsMu.Unlock()
+
+	path := a.actionsLogPath()
+	data, err := os.ReadFile(path)
+	if errors.Is(err, os.ErrNotExist) {
+		return []ActionEntry{}, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+
+	lines := strings.Split(strings.TrimRight(string(data), "\n"), "\n")
+	if len(lines) > actionsMaxEntries {
+		// trim file in place so it stays bounded
+		trimmed := strings.Join(lines[len(lines)-actionsMaxEntries:], "\n") + "\n"
+		_ = os.WriteFile(path, []byte(trimmed), 0o644)
+		lines = lines[len(lines)-actionsMaxEntries:]
+	}
+
+	start := 0
+	if len(lines) > limit {
+		start = len(lines) - limit
+	}
+	entries := make([]ActionEntry, 0, len(lines)-start)
+	for i := len(lines) - 1; i >= start; i-- {
+		line := strings.TrimSpace(lines[i])
+		if line == "" {
+			continue
+		}
+		var entry ActionEntry
+		if err := json.Unmarshal([]byte(line), &entry); err != nil {
+			continue
+		}
+		entries = append(entries, entry)
+	}
+	return entries, nil
+}
+
+func (a *App) ClearActions() error {
+	a.actionsMu.Lock()
+	defer a.actionsMu.Unlock()
+	path := a.actionsLogPath()
+	if err := os.Remove(path); err != nil && !errors.Is(err, os.ErrNotExist) {
+		return err
+	}
+	return nil
+}
+
+func (a *App) TailSiteLog(id string, lines int) (string, error) {
+	if lines <= 0 {
+		lines = 300
+	}
+	_, site, err := a.findSite(id)
+	if err != nil {
+		return "", err
+	}
+	logPath := siteLogPath(site.Port)
+	cmd := fmt.Sprintf("[ -f %s ] && tail -n %d %s || echo '(暂无日志，启动一次站点后会自动写入)'",
+		shellEscape(logPath), lines, shellEscape(logPath))
+	stdout, stderr, err := runDocker("exec", site.Container, "sh", "-c", cmd)
+	if err != nil {
+		return "", fmt.Errorf("读取日志失败：%s", firstNonEmpty(stderr, err.Error()))
+	}
+	return stdout, nil
+}
+
+func (a *App) ClearSiteLog(id string) error {
+	_, site, err := a.findSite(id)
+	if err != nil {
+		return err
+	}
+	logPath := siteLogPath(site.Port)
+	cmd := fmt.Sprintf(": > %s", shellEscape(logPath))
+	_, stderr, err := runDocker("exec", site.Container, "sh", "-c", cmd)
+	if err != nil {
+		return fmt.Errorf("清空失败：%s", firstNonEmpty(stderr, err.Error()))
+	}
+	return nil
 }
 
 func defaultConfigPath() string {
